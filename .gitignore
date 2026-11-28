@@ -6,3 +6,4 @@
 .cl-repository/
 _deps/
 .team-solve/
+cl-repo.lock

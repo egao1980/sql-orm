@@ -3,7 +3,7 @@
   :description "Lispy CLOS ORM for cl-stack — models, relations, calc fields, schema diff on sql-query"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("sql-protocol" "sql-query")
+  :depends-on ((:version "sql-protocol" "0.2.0") "sql-query")
   :properties
   (:cl-repo
    (:ci (:with ("sql-backend-sqlite3" "sql-query-sqlite3" "sql-query-postgres"
@@ -23,7 +23,7 @@
 
 (defsystem "sql-orm/tests"
   :depends-on ("sql-orm"
-               "sql-backend-sqlite3"
+               (:version "sql-backend-sqlite3" "0.2.0")
                "sql-query-sqlite3"
                "sql-query-postgres"
                "sql-backend-duckdb"
