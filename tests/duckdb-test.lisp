@@ -1,0 +1,130 @@
+(in-package #:sql-orm/tests)
+
+;;; DuckDB (in memory, through sql-backend-duckdb): reflection, the complete
+;;; diff round trip on the S1 corpus, ensure-schema, the portable ALTER COLUMN.
+
+(defmacro with-duckdb ((var) &body body)
+  `(with-orm-connection (,var :driver :duckdb)
+     ,@body))
+
+(deftest-parametrize duckdb-reflect-after-create
+    (id :ids (corpus-ids :live t) :rows (corpus-ids :live t))
+  "Both sides of every live pair, created from nothing, reflect back equal."
+  (multiple-value-bind (a b) (corpus-pair id)
+    (dolist (snapshot (list a b))
+      (with-duckdb (c)
+        (upgrade-schema c (diff-schema nil snapshot))
+        (let ((live (reflect-schema c)))
+          (ok (schema-snapshot-equal live snapshot :dialect :duckdb))
+          (ok (equal (mapcar #'car live) (sort (mapcar #'car live) #'string<))
+              "tables ordered by name"))))))
+
+(deftest-parametrize duckdb-reflect-after-complete-diff
+    (id :ids (corpus-ids :live t) :rows (corpus-ids :live t))
+  "upgrade a; upgrade diff(a, b, :complete t) → b; downgrade it → a."
+  (multiple-value-bind (a b) (corpus-pair id)
+    (with-duckdb (c)
+      (upgrade-schema c (diff-schema nil a))
+      (let ((ops (diff-schema a b :complete t :dialect :duckdb)))
+        (upgrade-schema c ops)
+        (ok (schema-snapshot-equal (reflect-schema c) b :dialect :duckdb) "upgraded to b")
+        (ok (null (diff-schema (reflect-schema c) b :complete t :dialect :duckdb))
+            "nothing left to diff")
+        (downgrade-schema c ops)
+        (ok (schema-snapshot-equal (reflect-schema c) a :dialect :duckdb) "downgraded to a")))))
+
+(defun duck-gadgets ()
+  (tbl :gadgets
+       (col "id" :integer :primary-key t :autoincrement t)
+       (col "name" :text :not-null t :unique t)
+       (col "qty" :integer :default 0)
+       (col "label" (list :varchar 32) :default "x")
+       (col "ratio" :real)
+       (col "price" (list :decimal 10 2))
+       (col "tags" (list :list :text))
+       (col "active" :boolean :default t)
+       (col "data" :blob)))
+
+(deftest duckdb-reflect-shape
+  "Exact column-infos read from duckdb_columns / duckdb_constraints."
+  (with-duckdb (c)
+    (upgrade-schema c (diff-schema nil (list (duck-gadgets))))
+    (let* ((live (reflect-schema c))
+           (cols (cdr (first live))))
+      (ok (equal (mapcar #'car live) '("gadgets")) "no catalog or sequence entries")
+      (ok (equal (mapcar #'column-info-name cols)
+                 '("id" "name" "qty" "label" "ratio" "price" "tags" "active" "data")))
+      (destructuring-bind (id name qty label ratio price tags active data) cols
+        (ok (equal (column-info-type id) "INTEGER") "catalog spelling, verbatim")
+        (ok (column-info-primary-key id))
+        (ok (column-info-autoincrement id) "DEFAULT nextval('gadgets_id_seq') → autoincrement")
+        (ok (null (column-info-default id)) "… and no default")
+        (ok (column-info-not-null name))
+        (ok (column-info-unique name) "single-column UNIQUE constraint")
+        (ok (not (column-info-unique id)))
+        (ok (equal (sql-text (column-info-default qty) :duckdb) "0"))
+        (ok (equal (sql-text (column-info-default label) :duckdb) "'x'"))
+        (ok (equal (column-info-type label) "VARCHAR") "DuckDB drops VARCHAR lengths")
+        (ok (equal (column-info-type ratio) "FLOAT") "REAL is FLOAT")
+        (ok (equal (column-info-type price) "DECIMAL(10,2)"))
+        (ok (equal (column-info-type tags) "VARCHAR[]"))
+        (ok (equal (sql-text (column-info-default active) :duckdb) "TRUE"))
+        (ok (equal (column-info-type data) "BLOB")))
+      (ok (schema-snapshot-equal live (list (duck-gadgets)) :dialect :duckdb)))))
+
+(deftest duckdb-reflect-schema-and-exclude
+  (with-duckdb (c)
+    (upgrade-schema c (diff-schema nil (list (items-v1) (notes-v1))))
+    (sql-protocol:execute c "CREATE SCHEMA app")
+    (sql-protocol:execute c "CREATE TABLE app.other (x INTEGER)")
+    (ok (equal (mapcar #'car (reflect-schema c)) '("items" "notes")) "default schema main")
+    (ok (equal (mapcar #'car (reflect-schema c :exclude '("notes"))) '("items")))
+    (ok (equal (mapcar #'car (reflect-schema c :schema "app")) '("other")))))
+
+(deftest duckdb-ensure-schema-round-trip
+  (clrhash sql-orm::*model-registry*)
+  (defmodel duck-reading ()
+    (id :integer :primary-key t :autoincrement t)
+    (sensor :text :not-null t)
+    (value :double)
+    (:table readings))
+  (with-duckdb (c)
+    (ensure-schema c 'duck-reading)
+    (ensure-schema c 'duck-reading)
+    (ok (schema-snapshot-equal (reflect-schema c) (schema-snapshot '(duck-reading)) :dialect :duckdb)
+        "ensure-schema twice; reflects as the model")
+    (ok (null (diff-schema (reflect-schema c) (schema-snapshot '(duck-reading))
+                           :complete t :dialect :duckdb)))
+    (let ((r1 (persist (make-instance 'duck-reading :sensor "s1" :value 1.5d0)))
+          (r2 (persist (make-instance 'duck-reading :sensor "s2" :value 2.5d0))))
+      (ok (equal (list 1 2) (list (slot-value r1 'id) (slot-value r2 'id)))
+          "persist reads the generated key with RETURNING"))
+    (ok (equal '((:id 1) (:id 2))
+               (rows c "SELECT id FROM readings ORDER BY id"))
+        "autoincrement through the sequence")))
+
+(deftest duckdb-alter-column-portable
+  "DuckDB runs the portable ALTER COLUMN forms; no rebuild."
+  (let* ((from (items-v1))
+         (to (items-with (col "qty" :double :not-null t :default 1))))
+    (with-duckdb (c)
+      (upgrade-schema c (diff-schema nil (list from)))
+      (sql-protocol:execute c "INSERT INTO items (name, qty) VALUES ('a', 3)")
+      (let ((ops (diff-schema (list from) (list to) :complete t :dialect :duckdb)))
+        (ok (equal (op-classes ops) '(sql-orm:alter-column-op)))
+        (ok (= 3 (length (dialect-schema-op-statements :duckdb (first ops) :upgrade c)))
+            "type, NOT NULL, default")
+        (upgrade-schema c ops)
+        (ok (schema-snapshot-equal (reflect-schema c) (list to) :dialect :duckdb))
+        (ok (equal '((:qty 3.0d0)) (rows c "SELECT qty FROM items")) "data kept")
+        (downgrade-schema c ops)
+        (ok (schema-snapshot-equal (reflect-schema c) (list from) :dialect :duckdb))))))
+
+(deftest duckdb-reflection-queries
+  (multiple-value-bind (sql params) (reflection-query :duckdb :columns)
+    (ok (contains "duckdb_columns()" sql))
+    (ok (contains "$1" sql))
+    (ok (equal params '("main"))))
+  (ok (equal (nth-value 1 (reflection-query :duckdb :tables :schema "app")) '("app")))
+  (ok (contains "duckdb_constraints()" (reflection-query :duckdb :keys)))
+  (ok (signals (reflection-query :duckdb :indexes) 'reflection-unsupported)))

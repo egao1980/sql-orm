@@ -50,8 +50,13 @@
          (let ((d (%dialect connection)))
            (when d (list :dialect d)))))
 
+(defun %insert-returning-p (connection)
+  "The connection's dialect reads a generated key with INSERT … RETURNING
+(PostgreSQL, DuckDB) rather than last_insert_rowid() (SQLite)."
+  (member (schema-dialect-key (%dialect connection)) '(:postgres :duckdb)))
+
 (defun %last-insert-id (connection)
-  "SQLite-oriented; Postgres should use RETURNING in a later wave."
+  "SQLite: last_insert_rowid()."
   (let ((row (fetch (execute connection "SELECT last_insert_rowid() AS id"))))
     (%row-get row :id)))
 
@@ -74,12 +79,20 @@
                             cols))
               (names (mapcar #'%col-keyword insert-cols))
               (vals (mapcar (lambda (c) (%slot-value-by-col object c)) insert-cols))
+              (generated (and (column-info-autoincrement pk) (null pk-val)))
+              (returning (and generated (%insert-returning-p conn)))
               (stmt (apply #'insert-into table
-                           (list (apply #'columns names)
-                                 (apply #'sql-values vals)))))
-         (%exec conn stmt)
-         (when (and (column-info-autoincrement pk) (null pk-val))
-           (%set-slot-by-col object pk (%last-insert-id conn)))
+                           (append (list (apply #'columns names)
+                                         (apply #'sql-values vals))
+                                   (when returning
+                                     (list (sql-query:returning (%col-keyword pk))))))))
+         (cond (returning
+                (%set-slot-by-col object pk
+                                  (%row-get (%fetch-one conn stmt) (column-info-name pk))))
+               (t
+                (%exec conn stmt)
+                (when generated
+                  (%set-slot-by-col object pk (%last-insert-id conn)))))
          (setf (model-new-p object) nil)
          object))
       (t

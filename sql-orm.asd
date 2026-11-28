@@ -1,12 +1,13 @@
 (defsystem "sql-orm"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "Lispy CLOS ORM for cl-stack — models, relations, calc fields, schema diff on sql-query"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("sql-protocol" "sql-query")
+  :depends-on ((:version "sql-protocol" "0.2.0") "sql-query")
   :properties
   (:cl-repo
-   (:ci (:with ("sql-backend-sqlite3" "sql-query-sqlite3" "sql-query-postgres")
+   (:ci (:with ("sql-backend-sqlite3" "sql-query-sqlite3" "sql-query-postgres"
+                "sql-backend-duckdb" "sql-query-duckdb")
          :load-before-test ("sql-backend-sqlite3" "sql-query-sqlite3"))))
   :serial t
   :pathname "src"
@@ -22,9 +23,11 @@
 
 (defsystem "sql-orm/tests"
   :depends-on ("sql-orm"
-               "sql-backend-sqlite3"
+               (:version "sql-backend-sqlite3" "0.2.0")
                "sql-query-sqlite3"
                "sql-query-postgres"
+               "sql-backend-duckdb"
+               "sql-query-duckdb"
                "rove")
   :pathname "tests"
   :serial t
@@ -34,7 +37,8 @@
                (:file "s1-fixtures")
                (:file "algebra-test")
                (:file "reflect-test")
-               (:file "rebuild-test"))
+               (:file "rebuild-test")
+               (:file "duckdb-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

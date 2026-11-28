@@ -48,7 +48,7 @@ Not a Mito wrapper. Feature *ideas* overlap common ORMs; the API is plain Lisp (
 | `apply-ops-to-snapshot` | pure fold of ops (list, op or migration) over a snapshot; signals `snapshot-conflict` |
 | `schema-snapshot-equal` / `column-info-equal` | order-insensitive, dialect-aware equality |
 | `schema-op-footprint` | `"table:<t>"` / `"column:<t>.<c>"` resources an op touches |
-| `reflect-schema` | live snapshot from the catalog (SQLite, PostgreSQL); `:exclude`, `:dialect`, `:schema` |
+| `reflect-schema` | live snapshot from the catalog (SQLite, PostgreSQL, DuckDB); `:exclude`, `:dialect`, `:schema` |
 | `make-migration` | thin handle (`revision` / `down-revision` reserved for a runner) |
 
 No versioned migration product here — just the reversible op algebra an Alembic-style package can version.
@@ -78,6 +78,10 @@ What the rebuild cannot keep makes it signal **`sqlite-rebuild-unsupported`** (a
 ```
 
 Portable `ALTER COLUMN` DDL compares types and defaults by the SQL the dialect renders (`:integer` = `"integer"`; PostgreSQL `int4` = `integer`), so no redundant `SET DATA TYPE`.
+
+## DuckDB
+
+With [sql-backend-duckdb](https://github.com/egao1980/sql-backend-duckdb) and [sql-query-duckdb](https://github.com/egao1980/sql-query-duckdb) loaded, `:driver :duckdb` connections reflect from `duckdb_tables()` / `duckdb_columns()` / `duckdb_constraints()` (schema `"main"` by default). `DEFAULT nextval('<t>_<c>_seq')` (what sql-query-duckdb emits for `:autoincrement t`) reads back as autoincrement. `canonical-type-sql :duckdb` folds to the catalog spelling: `VARCHAR(n)` / `TEXT` → `VARCHAR`, `REAL` → `FLOAT`, `NUMERIC` → `DECIMAL(18,3)`, element types of `T[]`, `STRUCT`, `MAP`. `ALTER COLUMN` uses the portable forms (DuckDB runs `SET DATA TYPE`, `SET/DROP DEFAULT`, `SET/DROP NOT NULL`). DuckDB refuses to drop a column under a `UNIQUE` or `PRIMARY KEY` constraint, so key-flag toggles (drop + add) do not run there. `persist` reads generated keys with `INSERT … RETURNING` on DuckDB and PostgreSQL.
 
 ## Test / demo
 

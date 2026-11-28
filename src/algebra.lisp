@@ -114,6 +114,91 @@ their DIALECT-TYPE-SQL renderings are STRING=.")
         (concatenate 'string alias (if paren (subseq s paren) ""))
         s)))
 
+
+;;; DuckDB folds its many aliases into one catalog spelling (duckdb_columns
+;;; data_type): VARCHAR drops its length, REAL is FLOAT, NUMERIC without
+;;; arguments is DECIMAL(18,3). Both the sql-query rendering and the catalog
+;;; text go through the same fold, element types of lists, arrays, STRUCT,
+;;; MAP and UNION included.
+
+(defparameter *%duckdb-type-aliases*
+  '(("CHARACTER VARYING" . "VARCHAR") ("CHARACTER" . "VARCHAR") ("CHAR" . "VARCHAR")
+    ("BPCHAR" . "VARCHAR") ("TEXT" . "VARCHAR") ("STRING" . "VARCHAR") ("NVARCHAR" . "VARCHAR")
+    ("INT" . "INTEGER") ("INT4" . "INTEGER") ("SIGNED" . "INTEGER")
+    ("INT8" . "BIGINT") ("LONG" . "BIGINT")
+    ("INT2" . "SMALLINT") ("SHORT" . "SMALLINT")
+    ("INT1" . "TINYINT")
+    ("INT128" . "HUGEINT") ("UINT128" . "UHUGEINT")
+    ("BOOL" . "BOOLEAN") ("LOGICAL" . "BOOLEAN")
+    ("REAL" . "FLOAT") ("FLOAT4" . "FLOAT")
+    ("FLOAT8" . "DOUBLE") ("DOUBLE PRECISION" . "DOUBLE")
+    ("NUMERIC" . "DECIMAL")
+    ("BYTEA" . "BLOB") ("BINARY" . "BLOB") ("VARBINARY" . "BLOB")
+    ("DATETIME" . "TIMESTAMP") ("TIMESTAMP WITHOUT TIME ZONE" . "TIMESTAMP")
+    ("TIMESTAMP WITH TIME ZONE" . "TIMESTAMPTZ")
+    ("TIME WITHOUT TIME ZONE" . "TIME") ("TIME WITH TIME ZONE" . "TIMETZ"))
+  "DuckDB type names → the duckdb_columns() spelling.")
+
+(defun %split-top-level (string)
+  "STRING split on commas outside parentheses and double quotes."
+  (let ((parts '()) (start 0) (depth 0) (in-quote nil))
+    (dotimes (i (length string))
+      (let ((ch (char string i)))
+        (cond ((char= ch #\") (setf in-quote (not in-quote)))
+              (in-quote)
+              ((char= ch #\() (incf depth))
+              ((char= ch #\)) (decf depth))
+              ((and (char= ch #\,) (zerop depth))
+               (push (subseq string start i) parts)
+               (setf start (1+ i))))))
+    (nreverse (cons (subseq string start) parts))))
+
+(defun %duckdb-unquote-ident (name)
+  "\"x\" → X when the quotes are not needed (canonical text is upcased)."
+  (if (and (> (length name) 1) (char= (char name 0) #\") (char= (char name (1- (length name))) #\")
+           (every (lambda (ch) (or (alphanumericp ch) (char= ch #\_)))
+                  (subseq name 1 (1- (length name)))))
+      (subseq name 1 (1- (length name)))
+      name))
+
+(defun %duckdb-fold-type (s)
+  "Fold the canonically spaced, upcased type S."
+  (let ((s (string-trim " " s)))
+    ;; Trailing [] / [n]: a LIST or ARRAY of the element type.
+    (when (and (plusp (length s)) (char= (char s (1- (length s))) #\]))
+      (let ((open (position #\[ s :from-end t)))
+        (when open
+          (return-from %duckdb-fold-type
+            (concatenate 'string (%duckdb-fold-type (subseq s 0 open)) (subseq s open))))))
+    (let* ((paren (position #\( s))
+           (base (string-trim " " (subseq s 0 paren)))
+           (args (and paren (subseq s (1+ paren) (position #\) s :from-end t))))
+           (base (or (cdr (assoc base *%duckdb-type-aliases* :test #'string=)) base)))
+      (cond
+        ((string= base "VARCHAR") "VARCHAR")
+        ((string= base "DECIMAL")
+         (let ((ps (and args (mapcar (lambda (a) (string-trim " " a)) (%split-top-level args)))))
+           (format nil "DECIMAL(~A,~A)" (or (first ps) "18") (or (second ps) (if ps "0" "3")))))
+        ((member base '("STRUCT" "UNION") :test #'string=)
+         (format nil "~A(~{~A~^,~})" base
+                 (mapcar (lambda (field)
+                           (let* ((field (string-trim " " field))
+                                  (sp (position #\Space field)))
+                             (if sp
+                                 (format nil "~A ~A" (%duckdb-unquote-ident (subseq field 0 sp))
+                                         (%duckdb-fold-type (subseq field (1+ sp))))
+                                 field)))
+                         (%split-top-level (or args "")))))
+        ((member base '("MAP" "LIST") :test #'string=)
+         (if (string= base "LIST")
+             (format nil "~A[]" (%duckdb-fold-type (or args "")))
+             (format nil "MAP(~{~A~^,~})" (mapcar #'%duckdb-fold-type (%split-top-level (or args ""))))))
+        (paren (concatenate 'string base (subseq s paren)))
+        (t base)))))
+
+(defmethod canonical-type-sql ((dialect-key (eql :duckdb)) type-sql)
+  (%duckdb-fold-type (call-next-method)))
+
 (defun %type-sql (type dialect key)
   (canonical-type-sql key (sql-query:dialect-type-sql dialect type)))
 

@@ -19,7 +19,10 @@ alter-column rebuild, with TABLE: :TABLE-SQL (its CREATE TABLE text),
 and triggers that have SQL text, in creation order), :REFERENCING (foreign
 keys of every table into it); and :FOREIGN-KEYS-ENABLED (PRAGMA foreign_keys).
 :POSTGRES kinds :TABLES and :COLUMNS, both over every base table of SCHEMA
-(default \"public\"), params = (SCHEMA), placeholders $1.")
+(default \"public\"), params = (SCHEMA), placeholders $1.
+:DUCKDB kinds :TABLES, :COLUMNS and :KEYS (single-column PRIMARY KEY / UNIQUE
+constraints), over SCHEMA (default \"main\") of the current database, params
+= (SCHEMA), placeholders $1.")
   (:method (dialect-key kind &key table schema)
     (declare (ignore table schema))
     (error 'reflection-unsupported
@@ -110,6 +113,30 @@ ORDER BY c.relname, a.attnum")
 (defmethod reflection-query ((dialect-key (eql :postgres)) (kind (eql :columns)) &key table schema)
   (declare (ignore table))
   (values *%postgres-columns-sql* (list (or schema "public"))))
+
+;;; DuckDB (duckdb_tables / duckdb_columns / duckdb_constraints of the current
+;;; database; SCHEMA default "main", params = (SCHEMA), placeholders $1)
+
+(defparameter *%duckdb-tables-sql*
+  "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() AND schema_name = $1 AND NOT internal AND NOT temporary ORDER BY table_name")
+
+(defparameter *%duckdb-columns-sql*
+  "SELECT table_name, column_name, data_type, NOT is_nullable AS not_null, column_default FROM duckdb_columns() WHERE database_name = current_database() AND schema_name = $1 AND NOT internal ORDER BY table_name, column_index")
+
+(defparameter *%duckdb-keys-sql*
+  "SELECT table_name, constraint_type, constraint_column_names[1] AS column_name FROM duckdb_constraints() WHERE database_name = current_database() AND schema_name = $1 AND constraint_type IN ('PRIMARY KEY', 'UNIQUE') AND len(constraint_column_names) = 1 ORDER BY table_name, constraint_index")
+
+(defmethod reflection-query ((dialect-key (eql :duckdb)) (kind (eql :tables)) &key table schema)
+  (declare (ignore table))
+  (values *%duckdb-tables-sql* (list (or schema "main"))))
+
+(defmethod reflection-query ((dialect-key (eql :duckdb)) (kind (eql :columns)) &key table schema)
+  (declare (ignore table))
+  (values *%duckdb-columns-sql* (list (or schema "main"))))
+
+(defmethod reflection-query ((dialect-key (eql :duckdb)) (kind (eql :keys)) &key table schema)
+  (declare (ignore table))
+  (values *%duckdb-keys-sql* (list (or schema "main"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Row helpers
@@ -248,12 +275,54 @@ and a balanced (n[,m])."
                             collect (%postgres-column row))))
             tables)))
 
+
+(defun %duckdb-default (text)
+  "duckdb_columns column_default → (values default-node autoincrement-p).
+nextval('…') is the sequence sql-query-duckdb emits for :AUTOINCREMENT;
+NULL is no default; true / false are upcased as sql-query renders them."
+  (cond ((or (%sql-null-p text) (string-equal text "NULL")) (values nil nil))
+        ((eql 0 (search "nextval(" text :test #'char-equal)) (values nil t))
+        ((member text '("true" "false") :test #'string-equal)
+         (values (sql-query:sql-raw (string-upcase text)) nil))
+        (t (values (sql-query:sql-raw text) nil))))
+
+(defmethod reflect-schema-using ((dialect-key (eql :duckdb)) connection &key exclude schema)
+  (let* ((skip (%exclude-predicate exclude))
+         (tables (remove-if skip
+                            (mapcar (lambda (row) (getf row :table_name))
+                                    (%catalog-rows connection :duckdb :tables :schema schema))))
+         (rows (%catalog-rows connection :duckdb :columns :schema schema))
+         (keys (%catalog-rows connection :duckdb :keys :schema schema)))
+    (flet ((key-p (table column type)
+             (and (find-if (lambda (k) (and (equal (getf k :table_name) table)
+                                            (equal (getf k :column_name) column)
+                                            (equal (getf k :constraint_type) type)))
+                           keys)
+                  t)))
+      (mapcar (lambda (table)
+                (cons table
+                      (loop for row in rows
+                            for name = (getf row :column_name)
+                            when (equal (getf row :table_name) table)
+                              collect (multiple-value-bind (default autoincrement)
+                                          (%duckdb-default (getf row :column_default))
+                                        (make-column-info
+                                         :name name
+                                         :type (getf row :data_type)
+                                         :primary-key (key-p table name "PRIMARY KEY")
+                                         :unique (key-p table name "UNIQUE")
+                                         :not-null (%truthy (getf row :not_null))
+                                         :autoincrement autoincrement
+                                         :default default)))))
+              tables))))
+
 (defun reflect-schema (connection &key exclude dialect schema)
   "Snapshot (alist of (table-name-string . column-infos)) of the live database.
 
 EXCLUDE is a list of table names (STRING-EQUAL) or a predicate on the table
 name string. DIALECT (nil = the connection's dialect) selects the method of
-REFLECT-SCHEMA-USING. SCHEMA is the PostgreSQL schema (default \"public\");
+REFLECT-SCHEMA-USING. SCHEMA is the PostgreSQL schema (default \"public\") or
+the DuckDB one (default \"main\");
 SQLite ignores it. Tables are ordered by name, columns by position."
   (let* ((key (schema-dialect-key (or dialect (dialect-for-connection connection))))
          (skip (%exclude-predicate exclude))
