@@ -76,12 +76,6 @@ MariaDB quotes string defaults and keeps integer display widths."
 
 ;;; Live (MYSQL_TEST_* env; skipped without a server unless MYSQL_TEST_REQUIRED)
 
-(defmodel mysql-item ()
-  (id :integer :primary-key t :autoincrement t)
-  (name (:varchar 64) :not-null t)
-  (qty :integer)
-  (:table orm_mysql_items))
-
 (defun %my-env (name default)
   (let ((v (uiop:getenv name)))
     (if (and v (plusp (length v))) v default)))
@@ -107,6 +101,12 @@ MariaDB quotes string defaults and keeps integer display widths."
       (t
        (unwind-protect
             (let ((key (schema-dialect-key (sql-query:dialect-for-connection c))))
+              ;; other tests clear the registry: define the model here
+              (defmodel mysql-item ()
+                (id :integer :primary-key t :autoincrement t)
+                (name (:varchar 64) :not-null t)
+                (qty :integer)
+                (:table orm_mysql_items))
               (ok (member key '(:mysql :mariadb)) (prin1-to-string key))
               (sql-protocol:execute c "DROP TABLE IF EXISTS orm_mysql_items")
               (ensure-schema c 'mysql-item)
