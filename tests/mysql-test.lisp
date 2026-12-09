@@ -106,7 +106,7 @@ MariaDB quotes string defaults and keeps integer display widths."
            (skip "no MySQL server (MYSQL_TEST_HOST / MYSQL_TEST_PORT)")))
       (t
        (unwind-protect
-            (let ((key (schema-dialect-key (dialect-for-connection c))))
+            (let ((key (schema-dialect-key (sql-query:dialect-for-connection c))))
               (ok (member key '(:mysql :mariadb)) (prin1-to-string key))
               (sql-protocol:execute c "DROP TABLE IF EXISTS orm_mysql_items")
               (ensure-schema c 'mysql-item)
