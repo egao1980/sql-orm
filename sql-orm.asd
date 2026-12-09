@@ -1,7 +1,7 @@
 (defsystem "sql-orm"
   :version "0.5.0"
   :description "Lispy CLOS ORM for cl-stack — models, relations, calc fields, schema diff on sql-query"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "sql-protocol" "0.2.0") "sql-query")
   :properties
