@@ -138,6 +138,57 @@ ORDER BY c.relname, a.attnum")
   (declare (ignore table))
   (values *%duckdb-keys-sql* (list (or schema "main"))))
 
+;;; MySQL / MariaDB (information_schema of SCHEMA, default the connection's
+;;; current database; placeholders ?)
+
+(defun %mysql-schema-where (schema)
+  "WHERE fragment + params for SCHEMA (NIL = DATABASE())."
+  (if schema
+      (values "= ?" (list schema))
+      (values "= DATABASE()" '())))
+
+(defun %mysql-single-key-sql (column-alias unique-p)
+  "1 when the column is the only column of the PRIMARY KEY (UNIQUE-P NIL) or of a
+UNIQUE index other than PRIMARY (UNIQUE-P T), else 0."
+  (format nil "EXISTS (SELECT 1 FROM information_schema.STATISTICS s
+               WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME
+                 AND s.COLUMN_NAME = c.COLUMN_NAME AND s.NON_UNIQUE = 0
+                 AND s.INDEX_NAME ~a 'PRIMARY'
+                 AND (SELECT COUNT(*) FROM information_schema.STATISTICS s2
+                      WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME
+                        AND s2.INDEX_NAME = s.INDEX_NAME) = 1) AS ~a"
+          (if unique-p "<>" "=") column-alias))
+
+(defun %mysql-tables-sql (where)
+  (format nil "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA ~a AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME" where))
+
+(defun %mysql-columns-sql (where)
+  (format nil "SELECT c.TABLE_NAME AS table_name, c.COLUMN_NAME AS column_name,
+       c.COLUMN_TYPE AS data_type, (c.IS_NULLABLE = 'NO') AS not_null,
+       c.COLUMN_DEFAULT AS column_default, c.EXTRA AS extra,
+       ~a,
+       ~a
+FROM information_schema.COLUMNS c
+WHERE c.TABLE_SCHEMA ~a
+ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION"
+          (%mysql-single-key-sql "is_primary_key" nil)
+          (%mysql-single-key-sql "is_unique" t)
+          where))
+
+(defmethod reflection-query ((dialect-key (eql :mysql)) (kind (eql :tables)) &key table schema)
+  (declare (ignore table))
+  (multiple-value-bind (where params) (%mysql-schema-where schema)
+    (values (%mysql-tables-sql where) params)))
+
+(defmethod reflection-query ((dialect-key (eql :mysql)) (kind (eql :columns)) &key table schema)
+  (declare (ignore table))
+  (multiple-value-bind (where params) (%mysql-schema-where schema)
+    (values (%mysql-columns-sql where) params)))
+
+(defmethod reflection-query ((dialect-key (eql :mariadb)) kind &rest args &key table schema)
+  (declare (ignore table schema))
+  (apply #'reflection-query :mysql kind args))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Row helpers
 ;;; ---------------------------------------------------------------------------
@@ -315,6 +366,48 @@ NULL is no default; true / false are upcased as sql-query renders them."
                                          :autoincrement autoincrement
                                          :default default)))))
               tables))))
+
+(defun %mysql-default (text extra mariadb-p)
+  "information_schema COLUMN_DEFAULT → default node or NIL.
+MySQL gives a bare value (strings unquoted) and marks expressions with
+DEFAULT_GENERATED in EXTRA; MariaDB gives SQL text ('abc', NULL, current_timestamp())."
+  (cond ((%sql-null-p text) nil)
+        (mariadb-p (if (string-equal text "NULL") nil (sql-query:sql-raw text)))
+        ((search "DEFAULT_GENERATED" (or extra "") :test #'char-equal)
+         (sql-query:sql-raw text))
+        ((every (lambda (ch) (or (digit-char-p ch) (find ch "-+.eE"))) text)
+         (sql-query:sql-raw text))
+        (t text)))
+
+(defun %mysql-reflect (dialect-key connection exclude schema)
+  (let* ((skip (%exclude-predicate exclude))
+         (tables (remove-if skip
+                            (mapcar (lambda (row) (getf row :table_name))
+                                    (%catalog-rows connection dialect-key :tables :schema schema))))
+         (rows (%catalog-rows connection dialect-key :columns :schema schema)))
+    (mapcar (lambda (table)
+              (cons table
+                    (loop for row in rows
+                          for extra = (let ((e (getf row :extra))) (if (stringp e) e ""))
+                          when (equal (getf row :table_name) table)
+                            collect (make-column-info
+                                     :name (getf row :column_name)
+                                     :type (getf row :data_type)
+                                     :primary-key (%truthy (getf row :is_primary_key))
+                                     :unique (%truthy (getf row :is_unique))
+                                     :not-null (%truthy (getf row :not_null))
+                                     :autoincrement (and (search "auto_increment" extra
+                                                                 :test #'char-equal)
+                                                         t)
+                                     :default (%mysql-default (getf row :column_default) extra
+                                                              (eq dialect-key :mariadb))))))
+            tables)))
+
+(defmethod reflect-schema-using ((dialect-key (eql :mysql)) connection &key exclude schema)
+  (%mysql-reflect :mysql connection exclude schema))
+
+(defmethod reflect-schema-using ((dialect-key (eql :mariadb)) connection &key exclude schema)
+  (%mysql-reflect :mariadb connection exclude schema))
 
 (defun reflect-schema (connection &key exclude dialect schema)
   "Snapshot (alist of (table-name-string . column-infos)) of the live database.

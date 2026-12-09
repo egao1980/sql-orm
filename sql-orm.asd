@@ -1,5 +1,5 @@
 (defsystem "sql-orm"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "Lispy CLOS ORM for cl-stack — models, relations, calc fields, schema diff on sql-query"
   :author "egao1980"
   :license "MIT"
@@ -28,6 +28,8 @@
                "sql-query-postgres"
                "sql-backend-duckdb"
                "sql-query-duckdb"
+               (:version "sql-query-mysql" "0.2.0")
+               (:version "sql-backend-mysql" "0.2.0")
                "rove")
   :pathname "tests"
   :serial t
@@ -38,7 +40,8 @@
                (:file "algebra-test")
                (:file "reflect-test")
                (:file "rebuild-test")
-               (:file "duckdb-test"))
+               (:file "duckdb-test")
+               (:file "mysql-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

@@ -115,6 +115,31 @@ their DIALECT-TYPE-SQL renderings are STRING=.")
         s)))
 
 
+;;; MySQL / MariaDB COLUMN_TYPE: integer display widths (int(11), MariaDB and
+;;; MySQL < 8.0.19) are dropped, tinyint(1) is BOOLEAN, INTEGER is INT,
+;;; DOUBLE PRECISION is DOUBLE, AUTO_INCREMENT (from :serial) is not part of the type.
+
+(defun %mysql-fold-type (s)
+  (let* ((s (let ((ai (search " AUTO_INCREMENT" s)))
+              (if ai (concatenate 'string (subseq s 0 ai) (subseq s (+ ai 15))) s)))
+         (paren (position #\( s))
+         (close (and paren (position #\) s :start paren)))
+         (base (subseq s 0 (or paren (length s))))
+         (rest (if close (subseq s (1+ close)) "")))
+    (cond ((string= s "TINYINT(1)") "BOOLEAN")
+          ((string= base "INTEGER") (concatenate 'string "INT" (subseq s 7)))
+          ((string= s "DOUBLE PRECISION") "DOUBLE")
+          ((and paren (member base '("TINYINT" "SMALLINT" "MEDIUMINT" "INT" "BIGINT")
+                              :test #'string=))
+           (concatenate 'string base rest))
+          (t s))))
+
+(defmethod canonical-type-sql ((dialect-key (eql :mysql)) type-sql)
+  (%mysql-fold-type (call-next-method)))
+
+(defmethod canonical-type-sql ((dialect-key (eql :mariadb)) type-sql)
+  (%mysql-fold-type (call-next-method)))
+
 ;;; DuckDB folds its many aliases into one catalog spelling (duckdb_columns
 ;;; data_type): VARCHAR drops its length, REAL is FLOAT, NUMERIC without
 ;;; arguments is DECIMAL(18,3). Both the sql-query rendering and the catalog

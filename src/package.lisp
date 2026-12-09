@@ -101,6 +101,7 @@
    #:reflect-schema
    #:reflect-schema-using
    #:reflection-query
+   #:last-insert-id-sql
    #:dialect-schema-op-statements
 
    ;; migration handle
