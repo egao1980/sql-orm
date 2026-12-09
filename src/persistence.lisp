@@ -52,12 +52,23 @@
 
 (defun %insert-returning-p (connection)
   "The connection's dialect reads a generated key with INSERT … RETURNING
-(PostgreSQL, DuckDB) rather than last_insert_rowid() (SQLite)."
-  (member (schema-dialect-key (%dialect connection)) '(:postgres :duckdb)))
+(PostgreSQL, DuckDB, MariaDB 10.5+) rather than a last-insert-id query."
+  (member (schema-dialect-key (%dialect connection)) '(:postgres :duckdb :mariadb)))
+
+(defgeneric last-insert-id-sql (dialect-key)
+  (:documentation "Query returning the last generated key as column ID.")
+  (:method (dialect-key)
+    (declare (ignore dialect-key))
+    "SELECT last_insert_rowid() AS id")
+  (:method ((dialect-key (eql :mysql)))
+    "SELECT LAST_INSERT_ID() AS id")
+  (:method ((dialect-key (eql :mariadb)))
+    "SELECT LAST_INSERT_ID() AS id"))
 
 (defun %last-insert-id (connection)
-  "SQLite: last_insert_rowid()."
-  (let ((row (fetch (execute connection "SELECT last_insert_rowid() AS id"))))
+  "The generated key of the last INSERT on CONNECTION (same session)."
+  (let ((row (fetch (execute connection
+                             (last-insert-id-sql (schema-dialect-key (%dialect connection)))))))
     (%row-get row :id)))
 
 (defgeneric persist (object &key connection)
