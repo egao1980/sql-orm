@@ -53,6 +53,26 @@
       (let ((all (select-instances 'user :order-by :name)))
         (ok (= 1 (length all)))))))
 
+(deftest insert-list-valued-column-is-one-row
+  "A model whose inserted slots all hold lists (one JSON column) inserts one row."
+  (clrhash sql-orm::*model-registry*)
+  (defmodel json-doc ()
+    (id :integer :primary-key t :autoincrement t)
+    (data :json)
+    (:table json-docs))
+  (with-orm-connection (c :driver :sqlite3 :database-name ":memory:")
+    (ensure-schema c 'json-doc)
+    (let ((d (persist (make-instance 'json-doc :data '(1 2 3)))))
+      (ok (integerp (id d)))
+      (ok (= 1 (count-instances 'json-doc)))
+      (ok (equal "[1,2,3]" (data (find-instance 'json-doc (id d))))))
+    (let ((d (persist (make-instance 'json-doc :data '("a" "b")))))
+      (ok (equal "[\"a\",\"b\"]" (data (find-instance 'json-doc (id d)))))
+      (setf (data d) '(4 5))
+      (persist d)
+      (ok (equal "[4,5]" (data (find-instance 'json-doc (id d))))
+          "UPDATE takes a list value too"))))
+
 (deftest select-where-order-limit
   (%fresh-models)
   (with-orm-connection (c :driver :sqlite3 :database-name ":memory:")

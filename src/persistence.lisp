@@ -8,6 +8,13 @@
     (when (slot-boundp object name)
       (slot-value object name))))
 
+(defun %value-cell (column-info value)
+  "VALUE as one SQL cell for COLUMN-INFO: a list (JSON, array) is a value of the
+   column's type, never an expression form or several cells."
+  (if (and (consp value) (column-info-type column-info))
+      (typed value (column-info-type column-info))
+      value))
+
 (defun %set-slot-by-col (object column-info value)
   (setf (slot-value object (column-info-name column-info)) value))
 
@@ -89,12 +96,12 @@
                                    (null (%slot-value-by-col object c))))
                             cols))
               (names (mapcar #'%col-keyword insert-cols))
-              (vals (mapcar (lambda (c) (%slot-value-by-col object c)) insert-cols))
+              (vals (mapcar (lambda (c) (%value-cell c (%slot-value-by-col object c))) insert-cols))
               (generated (and (column-info-autoincrement pk) (null pk-val)))
               (returning (and generated (%insert-returning-p conn)))
               (stmt (apply #'insert-into table
                            (append (list (apply #'columns names)
-                                         (apply #'sql-values vals))
+                                         (apply #'sql-values-row vals))
                                    (when returning
                                      (list (sql-query:returning (%col-keyword pk))))))))
          (cond (returning
@@ -109,7 +116,7 @@
       (t
        (let* ((set-cols (remove pk cols :test #'eq))
               (assigns (mapcar (lambda (c)
-                                 (:= (%col-keyword c) (%slot-value-by-col object c)))
+                                 (:= (%col-keyword c) (%value-cell c (%slot-value-by-col object c))))
                                set-cols))
               (stmt (update table
                             (apply #'sql-set assigns)

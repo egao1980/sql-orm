@@ -16,7 +16,7 @@
                 #:select #:insert-into #:update #:delete-from
                 #:create-table #:drop-table #:alter-table
                 #:columns #:from #:where #:order-by #:limit #:offset
-                #:sql-values #:sql-set #:column #:add-column #:drop-column
+                #:sql-values #:sql-values-row #:typed #:sql-set #:column #:add-column #:drop-column
                 #:make-sql-table #:table-column #:create-table-from
                 #:sql-table #:sql-table-name #:sql-table-columns
                 #:column-def-name #:column-def-type #:column-def-primary-key
