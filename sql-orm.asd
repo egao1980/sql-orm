@@ -1,9 +1,9 @@
 (defsystem "sql-orm"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "Lispy CLOS ORM for cl-stack — models, relations, calc fields, schema diff on sql-query"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "sql-protocol" "0.2.0") "sql-query")
+  :depends-on ((:version "sql-protocol" "0.2.0") (:version "sql-query" "0.4.0"))
   :properties
   (:cl-repo
    (:ci (:with ("sql-backend-sqlite3" "sql-query-sqlite3" "sql-query-postgres"
@@ -30,6 +30,7 @@
                "sql-query-duckdb"
                (:version "sql-query-mysql" "0.2.0")
                (:version "sql-backend-mysql" "0.2.0")
+               "json-backend-jzon"
                "rove")
   :pathname "tests"
   :serial t
